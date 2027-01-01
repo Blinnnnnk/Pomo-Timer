@@ -485,6 +485,35 @@ impl MenuBarTextColorPreset {
 /// Single fixed Workday Countdown accent: warm calm amber (#D68A3D).
 pub const FIXED_WORKDAY_AMBER: Rgb = Rgb::rgb(0.84, 0.54, 0.24);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FloatingPillStyle {
+    #[default]
+    ClassicCapsule,
+    TwoLineCard,
+    SplitCapsules,
+    BottomTrackCard,
+}
+
+impl FloatingPillStyle {
+    pub const ALL: [FloatingPillStyle; 4] = [
+        FloatingPillStyle::ClassicCapsule,
+        FloatingPillStyle::TwoLineCard,
+        FloatingPillStyle::SplitCapsules,
+        FloatingPillStyle::BottomTrackCard,
+    ];
+
+    #[allow(dead_code)]
+    pub fn title(self) -> &'static str {
+        match self {
+            FloatingPillStyle::ClassicCapsule => "宽敞双舱胶囊",
+            FloatingPillStyle::TwoLineCard => "双行信息卡片",
+            FloatingPillStyle::SplitCapsules => "分体双圆胶囊",
+            FloatingPillStyle::BottomTrackCard => "底轨分栏卡片",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DayEnergyGlassPalette {
@@ -799,8 +828,10 @@ pub struct AppSettings {
     // Saved Custom Presets
     pub custom_presets: Vec<DurationPreset>,
 
-    // Windows Desktop Floating Liquid-Crystal Pill
+    // Windows Desktop Floating Pill
     pub show_floating_pill: bool,
+    #[serde(default)]
+    pub floating_pill_style: FloatingPillStyle,
     pub floating_pill_x: Option<i32>,
     pub floating_pill_y: Option<i32>,
     pub dark_mode_preference: i32, // 0 = follow system, 1 = light, 2 = dark
@@ -840,6 +871,7 @@ impl Default for AppSettings {
             system_notification_enabled: true,
             custom_presets: Vec::new(),
             show_floating_pill: true,
+            floating_pill_style: FloatingPillStyle::ClassicCapsule,
             floating_pill_x: None,
             floating_pill_y: None,
             dark_mode_preference: 0,

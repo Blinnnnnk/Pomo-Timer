@@ -305,7 +305,8 @@ impl PomoApp {
                                 let right_text = show_pomo_time.then(|| e.formatted_remaining_time());
 
                                 let pill_sig = format!(
-                                    "{:?}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}|{}|{}",
+                                    "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}|{}|{}",
+                                    e.settings.floating_pill_style,
                                     day_snap.as_ref().map(|s| (s.remaining_percentage_int(), s.formatted_compact_hours_minutes())),
                                     e.settings.day_countdown_menu_bar_format,
                                     e.settings.day_energy_palette,
@@ -329,6 +330,7 @@ impl PomoApp {
                                     last_pill_sig = pill_sig;
                                     let pm = artwork::render_composite_pill_bar(
                                         dpi_scale,
+                                        e.settings.floating_pill_style,
                                         day_snap.as_ref(),
                                         e.settings.day_countdown_menu_bar_format,
                                         e.settings.day_energy_palette,

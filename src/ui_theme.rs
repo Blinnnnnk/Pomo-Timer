@@ -29,7 +29,7 @@ impl PanelTab {
     pub fn title(self) -> &'static str {
         match self {
             PanelTab::Timer => "专注",
-            PanelTab::DayCountdown => "日倒",
+            PanelTab::DayCountdown => "倒计时",
             PanelTab::History => "统计",
             PanelTab::Settings => "设置",
         }

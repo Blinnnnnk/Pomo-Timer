@@ -6,9 +6,9 @@ use tiny_skia::{
 };
 
 use crate::models::{
-    BreakIconStyle, DayCountdownMenuBarFormat, DayEnergyGlassPalette, MenuBarIconStyle,
-    MenuBarTextColorPreset, Rgb, TimerPhase, TimerRunState, WorkdayCountdownSnapshot,
-    FIXED_FOCUS_ACCENT,
+    BreakIconStyle, DayCountdownMenuBarFormat, DayEnergyGlassPalette, FloatingPillStyle,
+    MenuBarIconStyle, MenuBarTextColorPreset, Rgb, TimerPhase, TimerRunState,
+    WorkdayCountdownSnapshot, FIXED_FOCUS_ACCENT, FIXED_WORKDAY_AMBER,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,8 +63,48 @@ fn load_pill_font() -> Option<&'static fontdue::Font> {
     .as_ref()
 }
 
+fn load_pill_cjk_font() -> Option<&'static fontdue::Font> {
+    static CJK_FONT: OnceLock<Option<fontdue::Font>> = OnceLock::new();
+    CJK_FONT
+        .get_or_init(|| {
+            let candidates = [
+                "C:\\Windows\\Fonts\\msyhbd.ttc",
+                "C:\\Windows\\Fonts\\msyh.ttc",
+                "C:\\Windows\\Fonts\\simhei.ttf",
+            ];
+            for path in candidates {
+                if let Ok(bytes) = std::fs::read(path) {
+                    let settings = fontdue::FontSettings {
+                        collection_index: 0,
+                        scale: 40.0,
+                        ..Default::default()
+                    };
+                    if let Ok(font) = fontdue::Font::from_bytes(bytes, settings) {
+                        return Some(font);
+                    }
+                }
+            }
+            None
+        })
+        .as_ref()
+}
+
+fn pick_glyph_font<'a>(primary: &'a fontdue::Font, ch: char) -> &'a fontdue::Font {
+    if primary.lookup_glyph_index(ch) != 0 {
+        return primary;
+    }
+    if let Some(cjk) = load_pill_cjk_font() {
+        if cjk.lookup_glyph_index(ch) != 0 {
+            return cjk;
+        }
+    }
+    primary
+}
+
 fn measure_text(font: &fontdue::Font, text: &str, px_size: f32) -> f32 {
-    text.chars().map(|ch| font.metrics(ch, px_size).advance_width).sum()
+    text.chars()
+        .map(|ch| pick_glyph_font(font, ch).metrics(ch, px_size).advance_width)
+        .sum()
 }
 
 fn draw_text_on_pixmap(
@@ -94,7 +134,8 @@ fn draw_text_on_pixmap(
 
     let mut cx = x;
     for ch in text.chars() {
-        let (metrics, bitmap) = font.rasterize(ch, px_size);
+        let gfont = pick_glyph_font(font, ch);
+        let (metrics, bitmap) = gfont.rasterize(ch, px_size);
         let gx = (cx + metrics.xmin as f32).round() as i32;
         let gy = (baseline - metrics.height as f32 - metrics.ymin as f32).round() as i32;
 
@@ -264,14 +305,39 @@ pub fn draw_clay_tomato(
 
     match state {
         TomatoVisualState::Planned => {
+            // ⑥ 淡绯叶冠款: distinct soft blush body + crisp rose-red outline + bright sheen + signature calyx-green leaves
+            let body_mask = make_mask(pixmap.width(), pixmap.height(), &body);
+            let tone = editorial_accent(active_base);
+            let blush_fill = if is_dark {
+                tone.with_alpha(0.24)
+            } else {
+                tone.with_alpha(0.18)
+            };
+            let outline_col = if is_dark {
+                tone.with_alpha(0.82)
+            } else {
+                tone.with_alpha(0.72)
+            };
+            let outline_w = (w * 0.058).max(1.4);
+            let sheen_col = if is_dark {
+                Rgb::rgba(1.0, 1.0, 1.0, 0.32)
+            } else {
+                Rgb::rgba(1.0, 1.0, 1.0, 0.88)
+            };
+
+            let mut fp = Paint::default();
+            fp.set_color(blush_fill.to_tiny_skia());
+            fp.anti_alias = true;
+            pixmap.fill_path(&body, &fp, FillRule::Winding, Transform::identity(), None);
+
             let mut sp = Paint::default();
-            sp.set_color(muted_outline.to_tiny_skia());
+            sp.set_color(outline_col.to_tiny_skia());
             sp.anti_alias = true;
             pixmap.stroke_path(
                 &body,
                 &sp,
                 &Stroke {
-                    width: stroke_w,
+                    width: outline_w,
                     line_cap: LineCap::Round,
                     line_join: LineJoin::Round,
                     ..Default::default()
@@ -279,7 +345,31 @@ pub fn draw_clay_tomato(
                 Transform::identity(),
                 None,
             );
-            draw_tomato_crown(pixmap, cx, by + body_h * 0.11, body_w, body_h, muted_outline, muted_outline, stroke_w);
+
+            let mut sheen_pb = PathBuilder::new();
+            sheen_pb.move_to(bx + body_w * 0.21, by + body_h * 0.30);
+            sheen_pb.quad_to(
+                bx + body_w * 0.14, by + body_h * 0.45,
+                bx + body_w * 0.21, by + body_h * 0.56,
+            );
+            if let Some(sheen) = sheen_pb.finish() {
+                let mut hp = Paint::default();
+                hp.set_color(sheen_col.to_tiny_skia());
+                hp.anti_alias = true;
+                pixmap.stroke_path(
+                    &sheen,
+                    &hp,
+                    &Stroke {
+                        width: (body_w * 0.064).max(1.3),
+                        line_cap: LineCap::Round,
+                        ..Default::default()
+                    },
+                    Transform::identity(),
+                    body_mask.as_ref(),
+                );
+            }
+
+            draw_tomato_crown(pixmap, cx, by + body_h * 0.11, body_w, body_h, leaf_mid, leaf_dark, outline_w);
         }
         TomatoVisualState::Skipped => {
             let mut sp = Paint::default();
@@ -295,12 +385,35 @@ pub fn draw_clay_tomato(
             draw_tomato_crown(pixmap, cx, by + body_h * 0.11, body_w, body_h, muted_outline.with_alpha(0.32), muted_outline.with_alpha(0.32), stroke_w);
         }
         TomatoVisualState::InProgress(frac) => {
+            // Same ⑥ 淡绯叶冠款 base, outline, sheen, and green crown as Planned,
+            // with the completed portion filled bottom-to-top in solid tomato red.
             let f = frac.clamp(0.0, 1.0) as f32;
-            let mut sp = Paint::default();
-            sp.set_color(muted_outline.to_tiny_skia());
-            sp.anti_alias = true;
-            pixmap.stroke_path(&body, &sp, &Stroke { width: stroke_w, ..Default::default() }, Transform::identity(), None);
+            let body_mask = make_mask(pixmap.width(), pixmap.height(), &body);
+            let tone = editorial_accent(active_base);
+            let blush_fill = if is_dark {
+                tone.with_alpha(0.24)
+            } else {
+                tone.with_alpha(0.18)
+            };
+            let outline_col = if is_dark {
+                tone.with_alpha(0.82)
+            } else {
+                tone.with_alpha(0.72)
+            };
+            let outline_w = (w * 0.058).max(1.4);
+            let sheen_col = if is_dark {
+                Rgb::rgba(1.0, 1.0, 1.0, 0.32)
+            } else {
+                Rgb::rgba(1.0, 1.0, 1.0, 0.88)
+            };
 
+            // 1. Soft blush hollow base
+            let mut fp = Paint::default();
+            fp.set_color(blush_fill.to_tiny_skia());
+            fp.anti_alias = true;
+            pixmap.fill_path(&body, &fp, FillRule::Winding, Transform::identity(), None);
+
+            // 2. Bottom-to-top solid tomato red fill clipped inside body
             if f > 0.005 {
                 let fill_h = body_h * f;
                 let top_y = by + body_h - fill_h;
@@ -315,11 +428,50 @@ pub fn draw_clay_tomato(
                     }
                 }
             }
-            if f > 0.5 {
-                draw_tomato_crown(pixmap, cx, by + body_h * 0.11, body_w, body_h, leaf_mid, leaf_dark, stroke_w);
-            } else {
-                draw_tomato_crown(pixmap, cx, by + body_h * 0.11, body_w, body_h, muted_outline, muted_outline, stroke_w);
+
+            // 3. Crisp rose-red outline around the whole silhouette
+            let mut sp = Paint::default();
+            sp.set_color(outline_col.to_tiny_skia());
+            sp.anti_alias = true;
+            pixmap.stroke_path(
+                &body,
+                &sp,
+                &Stroke {
+                    width: outline_w,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                },
+                Transform::identity(),
+                None,
+            );
+
+            // 4. Upper-left sheen arc
+            let mut sheen_pb = PathBuilder::new();
+            sheen_pb.move_to(bx + body_w * 0.21, by + body_h * 0.30);
+            sheen_pb.quad_to(
+                bx + body_w * 0.14, by + body_h * 0.45,
+                bx + body_w * 0.21, by + body_h * 0.56,
+            );
+            if let Some(sheen) = sheen_pb.finish() {
+                let mut hp = Paint::default();
+                hp.set_color(sheen_col.to_tiny_skia());
+                hp.anti_alias = true;
+                pixmap.stroke_path(
+                    &sheen,
+                    &hp,
+                    &Stroke {
+                        width: (body_w * 0.064).max(1.3),
+                        line_cap: LineCap::Round,
+                        ..Default::default()
+                    },
+                    Transform::identity(),
+                    body_mask.as_ref(),
+                );
             }
+
+            // 5. Signature calyx-green leaves & stem (matching Planned and Completed)
+            draw_tomato_crown(pixmap, cx, by + body_h * 0.11, body_w, body_h, leaf_mid, leaf_dark, outline_w);
         }
         TomatoVisualState::Completed => {
             let crown_cy = by + body_h * 0.11;
@@ -757,11 +909,12 @@ pub fn render_status_icon(
     pixmap
 }
 
-// MARK: - Unified Minimalist Windows 11 Acrylic Desktop HUD Pill
+// MARK: - Modern Flat Desktop Floating Pill Bar (4 Selectable Refined Styles)
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_composite_pill_bar(
     scale: f32,
+    pill_style: FloatingPillStyle,
     day_snapshot: Option<&WorkdayCountdownSnapshot>,
     day_format: DayCountdownMenuBarFormat,
     _day_palette: DayEnergyGlassPalette,
@@ -781,154 +934,440 @@ pub fn render_composite_pill_bar(
     is_dark: bool,
 ) -> Pixmap {
     let sc = scale.max(1.0);
-    let canvas_h = 34.0 * sc;
-    let pill_h = 28.0 * sc;
-    let pill_y = (canvas_h - pill_h) * 0.5;
-    let font_px = 11.8 * sc;
     let font_opt = load_pill_font();
-
     let tone = editorial_accent(accent);
+    let amber = editorial_accent(FIXED_WORKDAY_AMBER);
     let clean_right = right_pomo_text.filter(|s| !s.is_empty());
 
-    let mut left_text = String::new();
-    let mut left_seg_w = 0.0f32;
-    if let Some(snap) = day_snapshot {
-        let (p, s) = snap.menu_bar_parts(day_format);
-        left_text = match s {
-            Some(sec) => format!("{}  ·  {}", p, sec),
-            None => p,
-        };
-        let tw = font_opt.map(|f| measure_text(f, &left_text, font_px)).unwrap_or(left_text.len() as f32 * 6.4 * sc);
-        left_seg_w = (12.0 * sc + tw + 11.0 * sc).ceil();
-    }
-
-    let right_tw = clean_right
-        .map(|s| font_opt.map(|f| measure_text(f, s, font_px)).unwrap_or(s.len() as f32 * 7.0 * sc))
-        .unwrap_or(0.0);
-    let icon_sz = 16.5 * sc;
-    let right_seg_w = if clean_right.is_some() {
-        (11.0 * sc + icon_sz + 7.0 * sc + right_tw + 12.0 * sc).ceil()
-    } else {
-        (10.0 * sc + icon_sz + 10.0 * sc).ceil()
-    };
-
-    let pad_x = 3.0 * sc;
-    let divider_w = if day_snapshot.is_some() { 1.0 * sc } else { 0.0 };
-    let pill_w = left_seg_w + divider_w + right_seg_w;
-    let total_w = (pill_w + pad_x * 2.0).ceil();
-
-    let mut pixmap = Pixmap::new(total_w as u32, canvas_h.ceil() as u32).unwrap();
-    let mid_y = canvas_h * 0.5;
-    let pill_x = pad_x;
-
-    let Some(pill_path) = rounded_rect_path(pill_x, pill_y, pill_w, pill_h, pill_h * 0.5) else {
-        return pixmap;
-    };
-
     let flat_bg = if is_dark {
-        Rgb::rgba(0.115, 0.122, 0.140, 0.96)
+        Rgb::rgba(0.122, 0.129, 0.157, 0.98)
     } else {
-        Rgb::rgba(1.0, 1.0, 1.0, 0.97)
+        Rgb::rgba(1.0, 1.0, 1.0, 0.99)
     };
-    let mut bgp = Paint::default();
-    bgp.set_color(flat_bg.to_tiny_skia());
-    bgp.anti_alias = true;
-    pixmap.fill_path(&pill_path, &bgp, FillRule::Winding, Transform::identity(), None);
-
-    let pill_mask = make_mask(pixmap.width(), pixmap.height(), &pill_path);
-
-    let default_ink = if is_dark {
-        Rgb::rgb(0.95, 0.95, 0.97)
+    let border_col = if is_dark {
+        Rgb::rgba(0.208, 0.220, 0.267, 1.0)
     } else {
-        Rgb::rgb(0.10, 0.10, 0.12)
+        Rgb::rgba(0.863, 0.878, 0.910, 1.0)
+    };
+    let track_col = if is_dark {
+        Rgb::rgba(1.0, 1.0, 1.0, 0.10)
+    } else {
+        Rgb::rgba(0.094, 0.102, 0.125, 0.09)
+    };
+    let div_col = if is_dark {
+        Rgb::rgba(1.0, 1.0, 1.0, 0.12)
+    } else {
+        Rgb::rgba(0.094, 0.102, 0.125, 0.10)
+    };
+    let default_ink = if is_dark {
+        Rgb::rgb(0.949, 0.953, 0.969)
+    } else {
+        Rgb::rgb(0.094, 0.102, 0.125)
     };
     let muted_ink = if is_dark {
-        Rgb::rgb(0.68, 0.68, 0.72)
+        Rgb::rgb(0.651, 0.667, 0.714)
     } else {
-        Rgb::rgb(0.40, 0.40, 0.44)
+        Rgb::rgb(0.369, 0.388, 0.439)
     };
 
-    if let Some(snap) = day_snapshot {
-        let lcol = if left_color_preset == MenuBarTextColorPreset::SystemAdaptive {
-            muted_ink
-        } else {
-            left_color_preset.resolve_rgb(is_dark, left_custom_hue, tone)
-        };
-        if let Some(font) = font_opt {
-            draw_text_on_pixmap(&mut pixmap, font, &left_text, pill_x + 12.0 * sc, mid_y, font_px, lcol);
-        }
+    let day_parts = day_snapshot.map(|s| s.menu_bar_parts(day_format));
+    let left_full = day_parts.as_ref().map(|(p, s)| match s {
+        Some(sec) => format!("{}  ·  {}", p, sec),
+        None => p.clone(),
+    });
+    let left_col = if left_color_preset == MenuBarTextColorPreset::SystemAdaptive {
+        default_ink
+    } else {
+        left_color_preset.resolve_rgb(is_dark, left_custom_hue, tone)
+    };
+    let left_muted = if left_color_preset == MenuBarTextColorPreset::SystemAdaptive {
+        muted_ink
+    } else {
+        left_color_preset.resolve_rgb(is_dark, left_custom_hue, tone)
+    };
+    let right_col = if right_color_preset == MenuBarTextColorPreset::SystemAdaptive {
+        default_ink
+    } else {
+        right_color_preset.resolve_rgb(is_dark, right_custom_hue, tone)
+    };
 
-        let bar_w = (left_seg_w - 16.0 * sc).max(10.0) * snap.remaining_fraction() as f32;
-        if bar_w > 1.0 {
-            if let Some(bar) = rounded_rect_path(pill_x + 10.0 * sc, pill_y + pill_h - 2.6 * sc, bar_w, 2.0 * sc, 1.0 * sc) {
-                let mut bp = Paint::default();
-                bp.set_color(if is_dark { Rgb::rgba(1.0, 1.0, 1.0, 0.24) } else { Rgb::rgba(0.0, 0.0, 0.0, 0.18) }.to_tiny_skia());
-                pixmap.fill_path(&bar, &bp, FillRule::Winding, Transform::identity(), pill_mask.as_ref());
+    let draw_stroke_rect = |pm: &mut Pixmap, path: &Path, col: Rgb, width: f32| {
+        let mut rp = Paint::default();
+        rp.set_color(col.to_tiny_skia());
+        rp.anti_alias = true;
+        pm.stroke_path(
+            path,
+            &rp,
+            &Stroke { width, ..Default::default() },
+            Transform::identity(),
+            None,
+        );
+    };
+    let draw_fill_rect = |pm: &mut Pixmap, path: &Path, col: Rgb, mask: Option<&Mask>| {
+        let mut p = Paint::default();
+        p.set_color(col.to_tiny_skia());
+        p.anti_alias = true;
+        pm.fill_path(path, &p, FillRule::Winding, Transform::identity(), mask);
+    };
+    let measure = |txt: &str, px: f32| -> f32 {
+        font_opt
+            .map(|f| measure_text(f, txt, px))
+            .unwrap_or(txt.len() as f32 * px * 0.56)
+    };
+    let draw_pomo_icon = |pm: &mut Pixmap, ix: f32, iy: f32, sz: f32| {
+        let icon_pm = render_status_icon(
+            sz.round().max(12.0) as u32,
+            style,
+            break_icon_style,
+            visual_progress,
+            completion_fraction,
+            phase,
+            run_state,
+            tone,
+            use_color,
+            is_dark,
+        );
+        pm.draw_pixmap(
+            ix.round() as i32,
+            iy.round() as i32,
+            icon_pm.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    };
+    let pomo_frac = if run_state == TimerRunState::Running || run_state == TimerRunState::Paused {
+        completion_fraction.clamp(0.03, 1.0) as f32
+    } else if run_state == TimerRunState::AwaitingNext {
+        1.0
+    } else {
+        0.0
+    };
+
+    let pad = 2.0 * sc;
+    let stroke_w = 1.0 * sc;
+
+    match pill_style {
+        // ① 宽敞双舱胶囊 (38px tall, amber dot + crisp bottom tracks inside each cabin)
+        FloatingPillStyle::ClassicCapsule => {
+            let pill_h = 38.0 * sc;
+            let canvas_h = pill_h + pad * 2.0;
+            let mid_y = canvas_h * 0.5;
+            let l_px = 12.8 * sc;
+            let r_px = 14.0 * sc;
+            let icon_sz = 20.0 * sc;
+            let dot_r = 3.5 * sc;
+
+            let left_w = if let Some(ref lt) = left_full {
+                (16.0 * sc + dot_r * 2.0 + 7.0 * sc + measure(lt, l_px) + 14.0 * sc).ceil()
+            } else {
+                0.0
+            };
+            let right_w = if let Some(rt) = clean_right {
+                (13.0 * sc + icon_sz + 8.0 * sc + measure(rt, r_px) + 16.0 * sc).ceil()
+            } else {
+                (14.0 * sc + icon_sz + 14.0 * sc).ceil()
+            };
+            let div_w = if day_snapshot.is_some() { 1.0 * sc } else { 0.0 };
+            let pill_w = left_w + div_w + right_w;
+            let total_w = (pill_w + pad * 2.0).ceil();
+
+            let mut pm = Pixmap::new(total_w as u32, canvas_h.ceil() as u32).unwrap();
+            let px = pad;
+            let py = pad;
+            let Some(pill_path) = rounded_rect_path(px, py, pill_w, pill_h, pill_h * 0.5) else {
+                return pm;
+            };
+            draw_fill_rect(&mut pm, &pill_path, flat_bg, None);
+            let mask = make_mask(pm.width(), pm.height(), &pill_path);
+
+            if let (Some(snap), Some(ref lt)) = (day_snapshot, &left_full) {
+                if let Some(dot) = ellipse_path(px + 16.0 * sc + dot_r, mid_y - 1.0 * sc, dot_r, dot_r) {
+                    draw_fill_rect(&mut pm, &dot, amber, mask.as_ref());
+                }
+                if let Some(font) = font_opt {
+                    draw_text_on_pixmap(&mut pm, font, lt, px + 16.0 * sc + dot_r * 2.0 + 7.0 * sc, mid_y - 1.0 * sc, l_px, left_col);
+                }
+                let tr_x = px + 16.0 * sc;
+                let tr_w = (left_w - 28.0 * sc).max(12.0);
+                let tr_y = py + pill_h - 3.2 * sc;
+                if let Some(tr) = rounded_rect_path(tr_x, tr_y, tr_w, 3.0 * sc, 1.5 * sc) {
+                    draw_fill_rect(&mut pm, &tr, track_col, mask.as_ref());
+                }
+                let fw = tr_w * snap.remaining_fraction().clamp(0.0, 1.0) as f32;
+                if fw > 1.0 {
+                    if let Some(fl) = rounded_rect_path(tr_x, tr_y, fw, 3.0 * sc, 1.5 * sc) {
+                        draw_fill_rect(&mut pm, &fl, amber, mask.as_ref());
+                    }
+                }
+                let dx = px + left_w;
+                if let Some(div) = rounded_rect_path(dx, py + 10.0 * sc, 1.0 * sc, pill_h - 20.0 * sc, 0.0) {
+                    draw_fill_rect(&mut pm, &div, div_col, mask.as_ref());
+                }
             }
+
+            let rx = px + left_w + div_w;
+            let ix = if clean_right.is_some() { rx + 13.0 * sc } else { rx + (right_w - icon_sz) * 0.5 };
+            draw_pomo_icon(&mut pm, ix, mid_y - 1.0 * sc - icon_sz * 0.5, icon_sz);
+            if let Some(rt) = clean_right {
+                if let Some(font) = font_opt {
+                    draw_text_on_pixmap(&mut pm, font, rt, ix + icon_sz + 8.0 * sc, mid_y - 1.0 * sc, r_px, right_col);
+                }
+            }
+            let rtr_x = rx + 12.0 * sc;
+            let rtr_w = (right_w - 28.0 * sc).max(12.0);
+            let rtr_y = py + pill_h - 3.2 * sc;
+            if let Some(tr) = rounded_rect_path(rtr_x, rtr_y, rtr_w, 3.0 * sc, 1.5 * sc) {
+                draw_fill_rect(&mut pm, &tr, track_col, mask.as_ref());
+            }
+            if pomo_frac > 0.01 {
+                let fw = rtr_w * pomo_frac;
+                if let Some(fl) = rounded_rect_path(rtr_x, rtr_y, fw, 3.0 * sc, 1.5 * sc) {
+                    draw_fill_rect(&mut pm, &fl, tone, mask.as_ref());
+                }
+            }
+
+            draw_stroke_rect(&mut pm, &pill_path, border_col, stroke_w);
+            pm
         }
 
-        let div_x = pill_x + left_seg_w;
-        let mut dpb = PathBuilder::new();
-        dpb.move_to(div_x, pill_y + 7.0 * sc);
-        dpb.line_to(div_x, pill_y + pill_h - 7.0 * sc);
-        if let Some(line) = dpb.finish() {
-            let mut dp = Paint::default();
-            dp.set_color(if is_dark { Rgb::rgba(1.0, 1.0, 1.0, 0.12) } else { Rgb::rgba(0.0, 0.0, 0.0, 0.10) }.to_tiny_skia());
-            pixmap.stroke_path(&line, &dp, &Stroke { width: 1.0 * sc, ..Default::default() }, Transform::identity(), None);
+        // ② 双行信息卡片条 (44px tall, top micro-label + crisp bottom number)
+        FloatingPillStyle::TwoLineCard => {
+            let pill_h = 44.0 * sc;
+            let canvas_h = pill_h + pad * 2.0;
+            let mid_y = canvas_h * 0.5;
+            let top_px = 9.8 * sc;
+            let l_bot_px = 13.5 * sc;
+            let r_bot_px = 14.0 * sc;
+            let icon_sz = 23.0 * sc;
+
+            let (l_top, l_bot) = if let Some((ref p, ref s)) = day_parts {
+                let top_s = match s {
+                    Some(sec) => format!("下班 · {}", sec),
+                    None => "下班倒计时".to_string(),
+                };
+                (top_s, p.clone())
+            } else {
+                (String::new(), String::new())
+            };
+            let r_top = match (phase, run_state) {
+                (_, TimerRunState::Paused) => "已暂停",
+                (_, TimerRunState::AwaitingNext) => "已完成",
+                (TimerPhase::Focus, TimerRunState::Running) => "专注中",
+                (TimerPhase::Focus, TimerRunState::Idle) => "专注",
+                (_, TimerRunState::Running) => "休息中",
+                (_, TimerRunState::Idle) => "休息",
+            };
+
+            let left_w = if day_snapshot.is_some() {
+                let tw = measure(&l_top, top_px).max(measure(&l_bot, l_bot_px));
+                (14.0 * sc + tw + 14.0 * sc).ceil()
+            } else {
+                0.0
+            };
+            let right_w = if let Some(rt) = clean_right {
+                let tw = measure(r_top, top_px).max(measure(rt, r_bot_px));
+                (13.0 * sc + icon_sz + 8.0 * sc + tw + 15.0 * sc).ceil()
+            } else {
+                (13.0 * sc + icon_sz + 13.0 * sc).ceil()
+            };
+            let div_w = if day_snapshot.is_some() { 1.0 * sc } else { 0.0 };
+            let pill_w = left_w + div_w + right_w;
+            let total_w = (pill_w + pad * 2.0).ceil();
+
+            let mut pm = Pixmap::new(total_w as u32, canvas_h.ceil() as u32).unwrap();
+            let px = pad;
+            let py = pad;
+            let Some(pill_path) = rounded_rect_path(px, py, pill_w, pill_h, 11.0 * sc) else {
+                return pm;
+            };
+            draw_fill_rect(&mut pm, &pill_path, flat_bg, None);
+
+            if day_snapshot.is_some() {
+                if let Some(font) = font_opt {
+                    draw_text_on_pixmap(&mut pm, font, &l_top, px + 14.0 * sc, mid_y - 8.2 * sc, top_px, amber);
+                    draw_text_on_pixmap(&mut pm, font, &l_bot, px + 14.0 * sc, mid_y + 7.2 * sc, l_bot_px, left_col);
+                }
+                let dx = px + left_w;
+                if let Some(div) = rounded_rect_path(dx, py + 10.0 * sc, 1.0 * sc, pill_h - 20.0 * sc, 0.0) {
+                    draw_fill_rect(&mut pm, &div, div_col, None);
+                }
+            }
+
+            let rx = px + left_w + div_w;
+            let ix = if clean_right.is_some() { rx + 13.0 * sc } else { rx + (right_w - icon_sz) * 0.5 };
+            draw_pomo_icon(&mut pm, ix, mid_y - icon_sz * 0.5, icon_sz);
+            if let Some(rt) = clean_right {
+                if let Some(font) = font_opt {
+                    draw_text_on_pixmap(&mut pm, font, r_top, ix + icon_sz + 8.0 * sc, mid_y - 8.2 * sc, top_px, tone);
+                    draw_text_on_pixmap(&mut pm, font, rt, ix + icon_sz + 8.0 * sc, mid_y + 7.2 * sc, r_bot_px, right_col);
+                }
+            }
+
+            draw_stroke_rect(&mut pm, &pill_path, border_col, stroke_w);
+            pm
+        }
+
+        // ③ 分体双圆胶囊 (36px tall, two independent pills with 6px gap)
+        FloatingPillStyle::SplitCapsules => {
+            let pill_h = 36.0 * sc;
+            let canvas_h = pill_h + pad * 2.0;
+            let mid_y = canvas_h * 0.5;
+            let l_px = 12.5 * sc;
+            let r_px = 13.5 * sc;
+            let icon_sz = 19.0 * sc;
+            let dot_r = 3.2 * sc;
+            let gap = if day_snapshot.is_some() { 6.0 * sc } else { 0.0 };
+
+            let left_w = if let Some(ref lt) = left_full {
+                (14.0 * sc + dot_r * 2.0 + 6.5 * sc + measure(lt, l_px) + 14.0 * sc).ceil()
+            } else {
+                0.0
+            };
+            let right_w = if let Some(rt) = clean_right {
+                (13.0 * sc + icon_sz + 7.0 * sc + measure(rt, r_px) + 14.0 * sc).ceil()
+            } else {
+                (12.0 * sc + icon_sz + 12.0 * sc).ceil()
+            };
+            let total_w = (pad + left_w + gap + right_w + pad).ceil();
+
+            let mut pm = Pixmap::new(total_w as u32, canvas_h.ceil() as u32).unwrap();
+            let py = pad;
+
+            if let (Some(snap), Some(ref lt)) = (day_snapshot, &left_full) {
+                let lx = pad;
+                if let Some(lp) = rounded_rect_path(lx, py, left_w, pill_h, pill_h * 0.5) {
+                    draw_fill_rect(&mut pm, &lp, flat_bg, None);
+                    let lmask = make_mask(pm.width(), pm.height(), &lp);
+                    if let Some(dot) = ellipse_path(lx + 14.0 * sc + dot_r, mid_y - 1.0 * sc, dot_r, dot_r) {
+                        draw_fill_rect(&mut pm, &dot, amber, lmask.as_ref());
+                    }
+                    if let Some(font) = font_opt {
+                        draw_text_on_pixmap(&mut pm, font, lt, lx + 14.0 * sc + dot_r * 2.0 + 6.5 * sc, mid_y - 1.0 * sc, l_px, left_col);
+                    }
+                    let tx = lx + 14.0 * sc;
+                    let tw = (left_w - 28.0 * sc).max(12.0);
+                    let ty = py + pill_h - 2.8 * sc;
+                    if let Some(tr) = rounded_rect_path(tx, ty, tw, 2.6 * sc, 1.3 * sc) {
+                        draw_fill_rect(&mut pm, &tr, track_col, lmask.as_ref());
+                    }
+                    let fw = tw * snap.remaining_fraction().clamp(0.0, 1.0) as f32;
+                    if fw > 1.0 {
+                        if let Some(fl) = rounded_rect_path(tx, ty, fw, 2.6 * sc, 1.3 * sc) {
+                            draw_fill_rect(&mut pm, &fl, amber, lmask.as_ref());
+                        }
+                    }
+                    draw_stroke_rect(&mut pm, &lp, border_col, stroke_w);
+                }
+            }
+
+            let rx = pad + left_w + gap;
+            if let Some(rp) = rounded_rect_path(rx, py, right_w, pill_h, pill_h * 0.5) {
+                draw_fill_rect(&mut pm, &rp, flat_bg, None);
+                let rmask = make_mask(pm.width(), pm.height(), &rp);
+                let ix = if clean_right.is_some() { rx + 13.0 * sc } else { rx + (right_w - icon_sz) * 0.5 };
+                draw_pomo_icon(&mut pm, ix, mid_y - 1.0 * sc - icon_sz * 0.5, icon_sz);
+                if let Some(rt) = clean_right {
+                    if let Some(font) = font_opt {
+                        draw_text_on_pixmap(&mut pm, font, rt, ix + icon_sz + 7.0 * sc, mid_y - 1.0 * sc, r_px, right_col);
+                    }
+                }
+                let tx = rx + 14.0 * sc;
+                let tw = (right_w - 28.0 * sc).max(12.0);
+                let ty = py + pill_h - 2.8 * sc;
+                if let Some(tr) = rounded_rect_path(tx, ty, tw, 2.6 * sc, 1.3 * sc) {
+                    draw_fill_rect(&mut pm, &tr, track_col, rmask.as_ref());
+                }
+                if pomo_frac > 0.01 {
+                    let fw = tw * pomo_frac;
+                    if let Some(fl) = rounded_rect_path(tx, ty, fw, 2.6 * sc, 1.3 * sc) {
+                        draw_fill_rect(&mut pm, &fl, tone, rmask.as_ref());
+                    }
+                }
+                draw_stroke_rect(&mut pm, &rp, tone.with_alpha(0.88), stroke_w);
+            }
+
+            pm
+        }
+
+        // ④ 底轨分栏卡片条 (40px tall, full-height divider strictly splitting the two aligned 4px bottom tracks)
+        FloatingPillStyle::BottomTrackCard => {
+            let pill_h = 40.0 * sc;
+            let bar_h = 4.0 * sc;
+            let canvas_h = pill_h + pad * 2.0;
+            let text_cy = pad + (pill_h - bar_h) * 0.5;
+            let l_px = 12.8 * sc;
+            let r_px = 14.0 * sc;
+            let icon_sz = 21.0 * sc;
+
+            let left_w = if let Some(ref lt) = left_full {
+                (14.0 * sc + measure(lt, l_px) + 14.0 * sc).ceil()
+            } else {
+                0.0
+            };
+            let right_w = if let Some(rt) = clean_right {
+                (13.0 * sc + icon_sz + 8.0 * sc + measure(rt, r_px) + 15.0 * sc).ceil()
+            } else {
+                (13.0 * sc + icon_sz + 13.0 * sc).ceil()
+            };
+            let div_w = if day_snapshot.is_some() { 1.0 * sc } else { 0.0 };
+            let pill_w = left_w + div_w + right_w;
+            let total_w = (pill_w + pad * 2.0).ceil();
+
+            let mut pm = Pixmap::new(total_w as u32, canvas_h.ceil() as u32).unwrap();
+            let px = pad;
+            let py = pad;
+            let Some(pill_path) = rounded_rect_path(px, py, pill_w, pill_h, 10.0 * sc) else {
+                return pm;
+            };
+            draw_fill_rect(&mut pm, &pill_path, flat_bg, None);
+            let mask = make_mask(pm.width(), pm.height(), &pill_path);
+            let bar_y = py + pill_h - bar_h;
+
+            if let (Some(snap), Some(ref lt)) = (day_snapshot, &left_full) {
+                if let Some(font) = font_opt {
+                    draw_text_on_pixmap(&mut pm, font, lt, px + 14.0 * sc, text_cy, l_px, left_muted);
+                }
+                // Strictly column-aligned left track & amber fill
+                if let Some(ltr) = rounded_rect_path(px, bar_y, left_w, bar_h, 0.0) {
+                    draw_fill_rect(&mut pm, &ltr, track_col, mask.as_ref());
+                }
+                let lfw = left_w * snap.remaining_fraction().clamp(0.0, 1.0) as f32;
+                if lfw > 1.0 {
+                    if let Some(lfl) = rounded_rect_path(px, bar_y, lfw, bar_h, 0.0) {
+                        draw_fill_rect(&mut pm, &lfl, amber, mask.as_ref());
+                    }
+                }
+                // Full-height 1px vertical divider strictly separating the two columns and tracks
+                let dx = px + left_w;
+                if let Some(div) = rounded_rect_path(dx, py, div_w, pill_h, 0.0) {
+                    draw_fill_rect(&mut pm, &div, div_col, mask.as_ref());
+                }
+            }
+
+            let rx = px + left_w + div_w;
+            let ix = if clean_right.is_some() { rx + 13.0 * sc } else { rx + (right_w - icon_sz) * 0.5 };
+            draw_pomo_icon(&mut pm, ix, text_cy - icon_sz * 0.5, icon_sz);
+            if let Some(rt) = clean_right {
+                if let Some(font) = font_opt {
+                    draw_text_on_pixmap(&mut pm, font, rt, ix + icon_sz + 8.0 * sc, text_cy, r_px, right_col);
+                }
+            }
+            // Strictly column-aligned right track & focus/break fill
+            if let Some(rtr) = rounded_rect_path(rx, bar_y, right_w, bar_h, 0.0) {
+                draw_fill_rect(&mut pm, &rtr, track_col, mask.as_ref());
+            }
+            if pomo_frac > 0.01 {
+                let rfw = right_w * pomo_frac;
+                if let Some(rfl) = rounded_rect_path(rx, bar_y, rfw, bar_h, 0.0) {
+                    draw_fill_rect(&mut pm, &rfl, tone, mask.as_ref());
+                }
+            }
+
+            draw_stroke_rect(&mut pm, &pill_path, border_col, stroke_w);
+            pm
         }
     }
-
-    let right_x = pill_x + left_seg_w + divider_w;
-    let icon_x = right_x + 10.0 * sc;
-    let icon_y = mid_y - icon_sz * 0.5;
-
-    let icon_pm = render_status_icon(
-        icon_sz.round() as u32,
-        style,
-        break_icon_style,
-        visual_progress,
-        completion_fraction,
-        phase,
-        run_state,
-        tone,
-        use_color,
-        is_dark,
-    );
-    pixmap.draw_pixmap(
-        icon_x.round() as i32,
-        icon_y.round() as i32,
-        icon_pm.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        Transform::identity(),
-        None,
-    );
-
-    if let Some(rstr) = clean_right {
-        let rcol = if right_color_preset == MenuBarTextColorPreset::SystemAdaptive {
-            default_ink
-        } else {
-            right_color_preset.resolve_rgb(is_dark, right_custom_hue, tone)
-        };
-        if let Some(font) = font_opt {
-            draw_text_on_pixmap(&mut pixmap, font, rstr, icon_x + icon_sz + 7.0 * sc, mid_y, font_px, rcol);
-        }
-    }
-
-    if run_state == TimerRunState::Running || run_state == TimerRunState::Paused {
-        let p_w = (right_seg_w - 18.0 * sc).max(10.0) * completion_fraction.clamp(0.03, 1.0) as f32;
-        if let Some(bar) = rounded_rect_path(right_x + 9.0 * sc, pill_y + pill_h - 2.6 * sc, p_w, 2.2 * sc, 1.1 * sc) {
-            let mut bp = Paint::default();
-            bp.set_color(tone.to_tiny_skia());
-            pixmap.fill_path(&bar, &bp, FillRule::Winding, Transform::identity(), pill_mask.as_ref());
-        }
-    }
-
-    let mut rp = Paint::default();
-    rp.set_color(if is_dark { Rgb::rgba(1.0, 1.0, 1.0, 0.14) } else { Rgb::rgba(0.0, 0.0, 0.0, 0.11) }.to_tiny_skia());
-    rp.anti_alias = true;
-    pixmap.stroke_path(&pill_path, &rp, &Stroke { width: 1.0 * sc, ..Default::default() }, Transform::identity(), None);
-
-    pixmap
 }
 
 /// Renders our flagship **100% backgroundless, transparent pure flat Tomato App Icon**!

@@ -6,8 +6,8 @@ use egui::{
 
 use crate::artwork::{self, editorial_accent};
 use crate::models::{
-    AlertSoundOption, MenuBarIconStyle, MenuBarTimeMode, ProgressDirection, TimerRunState,
-    WorkDayCalendar, WorkdayCountdownSnapshot,
+    AlertSoundOption, FloatingPillStyle, MenuBarIconStyle, MenuBarTimeMode, ProgressDirection,
+    TimerRunState, WorkDayCalendar, WorkdayCountdownSnapshot,
 };
 use crate::platform;
 use crate::sound;
@@ -26,14 +26,16 @@ pub enum SettingsSection {
     HudAndTray,
     Durations,
     System,
+    About,
 }
 
 impl SettingsSection {
-    const ALL: [SettingsSection; 4] = [
+    const ALL: [SettingsSection; 5] = [
         SettingsSection::Appearance,
         SettingsSection::HudAndTray,
         SettingsSection::Durations,
         SettingsSection::System,
+        SettingsSection::About,
     ];
 
     fn title(self) -> &'static str {
@@ -42,6 +44,7 @@ impl SettingsSection {
             SettingsSection::HudAndTray => "悬浮条与托盘",
             SettingsSection::Durations => "时长与节奏",
             SettingsSection::System => "提醒与系统",
+            SettingsSection::About => "关于",
         }
     }
 }
@@ -53,6 +56,9 @@ pub struct SettingsTabState {
     pub confirming_clear_history: bool,
     preview_tex: Option<TextureHandle>,
     preview_key: String,
+    style_card_tex: [Option<TextureHandle>; 4],
+    style_cards_key: String,
+    about_icon_tex: Option<TextureHandle>,
 }
 
 impl Default for SettingsTabState {
@@ -64,6 +70,9 @@ impl Default for SettingsTabState {
             confirming_clear_history: false,
             preview_tex: None,
             preview_key: String::new(),
+            style_card_tex: [None, None, None, None],
+            style_cards_key: String::new(),
+            about_icon_tex: None,
         }
     }
 }
@@ -138,6 +147,7 @@ pub fn show_settings_tab(
                         SettingsSection::HudAndTray => draw_icon_hud(ui.painter(), ic, col, duotone_fill),
                         SettingsSection::Durations => draw_nav_timer(ui.painter(), ic, col, duotone_fill),
                         SettingsSection::System => draw_icon_bell(ui.painter(), ic, col, duotone_fill),
+                        SettingsSection::About => draw_icon_info(ui.painter(), ic, col, duotone_fill),
                     }
                     ui.painter().text(
                         Pos2::new(rect.left() + 35.0, rect.center().y),
@@ -171,7 +181,7 @@ pub fn show_settings_tab(
                     .id_salt(("settings_subpage", state.section as u8))
                     .show(ui, |ui| match state.section {
                         SettingsSection::Appearance => {
-                            show_appearance_section(ui, engine, active_accent, is_dark);
+                            show_appearance_section(ui, engine, state, active_accent, is_dark);
                         }
                         SettingsSection::HudAndTray => {
                             show_hud_section(ui, engine, state, active_accent, is_dark);
@@ -182,6 +192,9 @@ pub fn show_settings_tab(
                         SettingsSection::System => {
                             show_system_section(ui, engine, state, active_accent, is_dark);
                         }
+                        SettingsSection::About => {
+                            show_about_section(ui, state, active_accent, is_dark);
+                        }
                     });
             },
         );
@@ -191,10 +204,11 @@ pub fn show_settings_tab(
 fn show_appearance_section(
     ui: &mut Ui,
     engine: &mut TimerEngine,
+    state: &mut SettingsTabState,
     active_accent: crate::models::Rgb,
     is_dark: bool,
 ) {
-    // Theme Mode (Focus/Break accents and Sprout break icon are fixed & non-configurable)
+    // Card 1: Theme Mode
     flat_card(ui, is_dark, egui::Margin::symmetric(16, 14), |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -216,6 +230,110 @@ fn show_appearance_section(
                 );
             });
         });
+    });
+
+    ui.add_space(12.0);
+
+    // Card 2: Floating Pill Style Selector (4 Refined Flat Styles — Preview Only, No Text Labels)
+    flat_card(ui, is_dark, egui::Margin::symmetric(16, 14), |ui| {
+        ui.label(RichText::new("悬浮条样式").font(font_semibold(12.5)).color(text_primary(is_dark)));
+        ui.add_space(10.0);
+
+        let demo_snap = WorkdayCountdownSnapshot::compute(
+            Local::now(),
+            engine.settings.workday_start_minutes,
+            engine.settings.workday_end_minutes,
+        );
+        let cards_key = format!(
+            "{:?}_{:?}_{}_{}_{:?}_{}_{:?}",
+            demo_snap.remaining_percentage_int(),
+            engine.settings.day_countdown_menu_bar_format,
+            engine.settings.menu_bar_icon_style as i32,
+            engine.settings.colored_menu_bar_icon,
+            engine.current_phase,
+            is_dark,
+            active_accent.to_color32().to_array(),
+        );
+        if state.style_cards_key != cards_key {
+            for (idx, pill_style) in FloatingPillStyle::ALL.iter().enumerate() {
+                let pm = artwork::render_composite_pill_bar(
+                    2.0,
+                    *pill_style,
+                    Some(&demo_snap),
+                    engine.settings.day_countdown_menu_bar_format,
+                    engine.settings.day_energy_palette,
+                    engine.settings.day_countdown_menu_bar_color,
+                    engine.settings.day_countdown_custom_hue,
+                    Some("24:15"),
+                    engine.settings.pomo_menu_bar_text_color,
+                    engine.settings.pomo_menu_bar_custom_hue,
+                    engine.settings.menu_bar_icon_style,
+                    engine.settings.break_icon_style,
+                    0.45,
+                    0.45,
+                    engine.current_phase,
+                    TimerRunState::Running,
+                    active_accent,
+                    engine.settings.colored_menu_bar_icon,
+                    is_dark,
+                );
+                state.style_card_tex[idx] = Some(ui.ctx().load_texture(
+                    format!("pill_style_card_{}", idx),
+                    artwork::pixmap_to_egui_color_image(&pm),
+                    TextureOptions::LINEAR,
+                ));
+            }
+            state.style_cards_key = cards_key;
+        }
+
+        let gap = 8.0_f32;
+        let card_w = ((ui.available_width() - gap) * 0.5).floor();
+        let accent_c32 = active_accent.to_color32();
+        for row_idx in 0..2 {
+            if row_idx > 0 {
+                ui.add_space(gap);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for col_idx in 0..2 {
+                    let idx = row_idx * 2 + col_idx;
+                    let pill_style = FloatingPillStyle::ALL[idx];
+                    let sel = engine.settings.floating_pill_style == pill_style;
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, 64.0), Sense::click());
+                    if resp.clicked() {
+                        engine.settings.floating_pill_style = pill_style;
+                    }
+                    let bg = if sel {
+                        recessed_well_bg(is_dark)
+                    } else if resp.hovered() {
+                        hover_bg(is_dark)
+                    } else {
+                        surface_subtle(is_dark)
+                    };
+                    let st = if sel {
+                        Stroke::new(1.5_f32, accent_c32)
+                    } else {
+                        Stroke::new(1.0_f32, hairline(is_dark))
+                    };
+                    ui.painter().rect(rect, CornerRadius::same(8), bg, st, egui::StrokeKind::Inside);
+
+                    if let Some(ref tex) = state.style_card_tex[idx] {
+                        let raw_sz = tex.size_vec2() * 0.5;
+                        let max_w = card_w - 22.0;
+                        let max_h = 44.0;
+                        let fit = (max_w / raw_sz.x).min(max_h / raw_sz.y).min(0.95);
+                        let draw_sz = raw_sz * fit;
+                        let img_r = Rect::from_center_size(rect.center(), draw_sz);
+                        ui.painter().image(
+                            tex.id(),
+                            img_r,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+            });
+        }
     });
 }
 
@@ -255,7 +373,8 @@ fn show_hud_section(
                 Some(engine.formatted_remaining_time())
             };
             let key = format!(
-                "flat_{:?}_{:?}_{:?}_{:?}_{:?}_{:?}_{}_{:?}_{}_{}_{:?}_{}_{:?}",
+                "flat_{:?}_{:?}_{:?}_{:?}_{}_{:?}_{:?}_{}_{:?}_{}_{}_{:?}_{}_{:?}",
+                engine.settings.floating_pill_style,
                 day_snap.as_ref().map(|s| s.remaining_percentage_int()),
                 engine.settings.day_countdown_menu_bar_format,
                 engine.settings.day_countdown_menu_bar_color,
@@ -273,6 +392,7 @@ fn show_hud_section(
             if state.preview_key != key || state.preview_tex.is_none() {
                 let pm = artwork::render_composite_pill_bar(
                     2.0,
+                    engine.settings.floating_pill_style,
                     day_snap.as_ref(),
                     engine.settings.day_countdown_menu_bar_format,
                     engine.settings.day_energy_palette,
@@ -667,6 +787,200 @@ fn stepper_row(
             if can_minus && mresp.clicked() {
                 *value = (*value - if *value <= step { 1 } else { step }).max(min_v);
             }
+        });
+    });
+}
+
+fn draw_icon_info(painter: &egui::Painter, center: Pos2, stroke_col: Color32, fill_col: Color32) {
+    let r = 6.8_f32;
+    painter.circle_filled(center, r, fill_col);
+    painter.circle_stroke(center, r, Stroke::new(1.3_f32, stroke_col));
+    painter.circle_filled(Pos2::new(center.x, center.y - 2.9), 1.05, stroke_col);
+    painter.line_segment(
+        [Pos2::new(center.x, center.y - 0.6), Pos2::new(center.x, center.y + 3.4)],
+        Stroke::new(1.4_f32, stroke_col),
+    );
+}
+
+fn show_about_section(
+    ui: &mut Ui,
+    state: &mut SettingsTabState,
+    active_accent: crate::models::Rgb,
+    is_dark: bool,
+) {
+    let accent_c32 = active_accent.to_color32();
+    let repo_url = "https://github.com/Blinnnnnk/Pomo-Timer";
+
+    if state.about_icon_tex.is_none() {
+        let pm = artwork::render_app_icon_pixmap(128);
+        state.about_icon_tex = Some(ui.ctx().load_texture(
+            "about_app_icon",
+            artwork::pixmap_to_egui_color_image(&pm),
+            TextureOptions::LINEAR,
+        ));
+    }
+
+    // 1. Hero Identity Card
+    flat_card(ui, is_dark, egui::Margin::symmetric(16, 10), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let (icon_r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+            if let Some(ref tex) = state.about_icon_tex {
+                ui.painter().image(
+                    tex.id(),
+                    icon_r,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        RichText::new("Pomo Timer")
+                            .font(font_semibold(16.5))
+                            .color(text_primary(is_dark)),
+                    );
+                    let badge_bg = blend_c32(surface_subtle(is_dark), accent_c32, 0.14);
+                    let badge_fg = accent_c32;
+                    let g = ui.painter().layout_no_wrap("v0.1.0".into(), font_semibold(10.0), badge_fg);
+                    let (br, _) = ui.allocate_exact_size(Vec2::new(g.size().x + 12.0, 18.0), Sense::hover());
+                    ui.painter().rect(
+                        br,
+                        CornerRadius::same(9),
+                        badge_bg,
+                        Stroke::new(1.0_f32, blend_c32(hairline(is_dark), accent_c32, 0.28)),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(br.center(), Align2::CENTER_CENTER, "v0.1.0", font_semibold(10.0), badge_fg);
+                });
+                ui.label(
+                    RichText::new("简洁优雅的 Windows 桌面番茄时钟与工作日倒计时")
+                        .font(font_regular(11.0))
+                        .color(text_secondary(is_dark)),
+                );
+            });
+        });
+    });
+
+    ui.add_space(8.0);
+
+    // 2. Concise 2×2 Feature & Usage Guide Card
+    flat_card(ui, is_dark, egui::Margin::symmetric(16, 10), |ui| {
+        ui.label(
+            RichText::new("使用指南")
+                .font(font_semibold(12.0))
+                .color(text_primary(is_dark)),
+        );
+        ui.add_space(7.0);
+
+        let guides = [
+            ("专注与休息", "设定专注与短/长休息节奏，通过圆环与今日番茄追踪进度。"),
+            ("工作日倒计时", "自定义上下班时间，直观查看当日剩余时间与百分比。"),
+            ("数据与统计", "自动记录每次专注，按日 / 周 / 月查看趋势并导出 CSV。"),
+            ("悬浮条与托盘", "悬浮条可自由拖动；左键开合面板，右键菜单快速操作。"),
+        ];
+
+        let gap = 8.0_f32;
+        let cell_h = 54.0_f32;
+        let cell_w = ((ui.available_width() - gap) * 0.5).floor();
+        for row_idx in 0..2 {
+            if row_idx > 0 {
+                ui.add_space(gap);
+            }
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for col_idx in 0..2 {
+                    let (title, desc) = guides[row_idx * 2 + col_idx];
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(cell_w, cell_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            let (bg_r, _) = ui.allocate_exact_size(Vec2::new(cell_w, cell_h), Sense::hover());
+                            ui.painter().rect(
+                                bg_r,
+                                CornerRadius::same(8),
+                                surface_subtle(is_dark),
+                                Stroke::new(1.0_f32, hairline(is_dark)),
+                                egui::StrokeKind::Inside,
+                            );
+                            let dot_p = Pos2::new(bg_r.left() + 13.0, bg_r.top() + 15.0);
+                            ui.painter().circle_filled(dot_p, 2.4, accent_c32);
+                            ui.painter().text(
+                                Pos2::new(bg_r.left() + 21.0, bg_r.top() + 15.0),
+                                Align2::LEFT_CENTER,
+                                title,
+                                font_semibold(11.2),
+                                text_primary(is_dark),
+                            );
+                            let desc_galley = ui.painter().layout(
+                                desc.into(),
+                                font_regular(10.0),
+                                text_secondary(is_dark),
+                                cell_w - 20.0,
+                            );
+                            ui.painter().galley(
+                                Pos2::new(bg_r.left() + 10.0, bg_r.top() + 25.0),
+                                desc_galley,
+                                text_secondary(is_dark),
+                            );
+                        },
+                    );
+                }
+            });
+        }
+    });
+
+    ui.add_space(8.0);
+
+    // 3. Creator & Open Source Card
+    flat_card(ui, is_dark, egui::Margin::symmetric(16, 9), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("创作者").font(font_regular(11.5)).color(text_secondary(is_dark)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new("Blinnnnnk").font(font_semibold(11.5)).color(text_primary(is_dark)));
+            });
+        });
+
+        ui.add_space(5.0);
+        subtle_divider(ui, is_dark);
+        ui.add_space(5.0);
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("开源仓库").font(font_regular(11.5)).color(text_secondary(is_dark)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let link_resp = ui.add(
+                    egui::Label::new(
+                        RichText::new("github.com/Blinnnnnk/Pomo-Timer")
+                            .font(font_regular(11.2))
+                            .color(accent_c32),
+                    )
+                    .sense(Sense::click()),
+                );
+                if link_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if link_resp.clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(repo_url));
+                }
+            });
+        });
+
+        ui.add_space(5.0);
+        subtle_divider(ui, is_dark);
+        ui.add_space(5.0);
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("技术栈 · 协议").font(font_regular(11.5)).color(text_secondary(is_dark)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new("Rust / egui / tiny-skia · MIT License")
+                        .font(font_regular(10.8))
+                        .color(text_tertiary(is_dark)),
+                );
+            });
         });
     });
 }
