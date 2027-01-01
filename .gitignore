@@ -1,0 +1,18 @@
+# Rust build output
+/target/
+
+# Release archives (attached to GitHub Releases instead)
+/dist/
+
+# Local portable runtime data
+/data/
+/portable.txt
+
+# Unused legacy icon drafts
+/assets/AppIcon_PlanB.png
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
